@@ -300,6 +300,7 @@ const ICON = {
   body: '<svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="3.2"/><path d="M5 20.5c0-4.2 3-6.8 7-6.8s7 2.6 7 6.8"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>',
   close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM13.5 6.5l4 4"/></svg>',
   chevL: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   chevR: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
@@ -757,6 +758,7 @@ function render() {
 
 function selectExercise(ex) {
   ui.exId = ex.id;
+  ui.restEdit = false;
   const todays = setsOf(ex.id).filter((s) => s.date === ui.date);
   const last = lastSession(ex.id, ui.date);
   // 初期値: 今日すでにやっていれば直前のセット、なければ前回の1セット目、それもなければメニューの既定値
@@ -827,15 +829,28 @@ function inputPanel() {
       h('div', {},
         h('div', { class: 'eyebrow' }, partsLabel(ex)),
         h('h2', {}, ex.name)),
-      h('button', { type: 'button', class: 'icon-btn sheet-close', 'aria-label': '閉じる', onclick: () => { ui.exId = null; render(); } }, icon('close'))),
+      h('div', { class: 'panel-actions' },
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'このメニューを編集', onclick: () => exerciseDialog(ex) }, icon('edit')),
+        h('button', { type: 'button', class: 'icon-btn sheet-close', 'aria-label': '閉じる', onclick: () => { ui.exId = null; render(); } }, icon('close')))),
 
     h('div', { class: 'refs' },
       h('div', { class: 'ref' },
         h('span', { class: 'ref-k' }, last ? `前回 ${md(last.date)}` : '前回'),
         h('span', { class: 'ref-v' }, last ? last.sets.map((s) => fmtSet(ex, s)).join(' / ') : 'はじめての記録です')),
-      state.settings.restAuto && !['hiit', 'cardio'].includes(ex.kind) && h('div', { class: 'ref' },
-        h('span', { class: 'ref-k' }, '休憩'),
-        h('span', { class: 'ref-v' }, `${fmtRest(restFor(ex))}${ex.restSec > 0 ? '' : '（標準）'}`)),
+      // 休憩の行はタップするとその場で変えられる。変えた時間はメニューに保存され、次回からも使われる
+      state.settings.restAuto && !['hiit', 'cardio'].includes(ex.kind) && [
+        h('button', { type: 'button', class: 'ref ref-btn', 'aria-expanded': String(!!ui.restEdit), onclick: () => { ui.restEdit = !ui.restEdit; render(); } },
+          h('span', { class: 'ref-k' }, '休憩'),
+          h('span', { class: 'ref-v' }, `${fmtRest(restFor(ex))}${ex.restSec > 0 ? '' : '（標準）'}`),
+          h('span', { class: 'ref-more' }, ui.restEdit ? '閉じる' : '変更')),
+        ui.restEdit && h('div', { class: 'chips rest-chips' }, [0, 60, 90, 120, 180, 240, 300].map((sec) => h('button', {
+          type: 'button', class: 'chip' + ((ex.restSec || 0) === sec ? ' on' : ''),
+          onclick: () => {
+            ex.restSec = sec; ex.u = Date.now(); ui.restEdit = false; save();
+            toast(`${ex.name}の休憩を${fmtRest(restFor(ex))}にしました`); render();
+          },
+        }, sec ? fmtRest(sec) : '標準'))),
+      ],
       best != null && h('div', { class: 'ref' },
         h('span', { class: 'ref-k' }, '自己ベスト'),
         h('span', { class: 'ref-v' }, `${scoreLabel(ex)} ${fmtNum(best)}${scoreUnit(ex)}`))),

@@ -125,12 +125,14 @@ struct SetInputView: View {
     @State private var interval: Double = 10   // HIIT のインターバル秒数
     @State private var prep: Double = 10       // HIIT の開始前の準備秒数
     @State private var showTimer = false
+    @State private var editingMenu = false
 
     var body: some View {
         if let ex = store.exercise(exerciseID) {
             content(ex)
         } else {
             Text("メニューが見つかりません")
+                .onAppear { dismiss() } // 編集画面でメニューを削除したら閉じる
         }
     }
 
@@ -145,6 +147,10 @@ struct SetInputView: View {
                         Text(ex.name).font(.title.weight(.heavy))
                     }
                     Spacer()
+                    Button { editingMenu = true } label: {
+                        Image(systemName: "pencil.circle.fill").font(.title).foregroundStyle(.tertiary)
+                    }
+                    .accessibilityLabel("このメニューを編集")
                     Button { dismiss() } label: {
                         Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.tertiary)
                     }
@@ -155,7 +161,28 @@ struct SetInputView: View {
                     reference(last.map { "前回 \(Day.short($0.date))" } ?? "前回",
                               last.map { $0.sets.map { s in store.text(ex, s) }.joined(separator: " / ") } ?? "はじめての記録です")
                     if store.data.settings.restAuto && ex.kind != "hiit" && ex.kind != "cardio" {
-                        reference("休憩", restText(store.restSeconds(ex)) + ((ex.restSec ?? 0) > 0 ? "" : "（標準）"))
+                        // タップするとその場で変えられる。変えた時間はメニューに保存され、次回からも使われる
+                        Menu {
+                            Picker("休憩", selection: Binding(
+                                get: { ex.restSec ?? 0 },
+                                set: { value in
+                                    var e = ex
+                                    e.restSec = value
+                                    store.saveExercise(e)
+                                }
+                            )) {
+                                Text("標準（\(restText(store.data.settings.restSec))）").tag(0.0)
+                                ForEach([60.0, 90, 120, 180, 240, 300], id: \.self) { Text(restText($0)).tag($0) }
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text("休憩").foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
+                                Text(restText(store.restSeconds(ex)) + ((ex.restSec ?? 0) > 0 ? "" : "（標準）"))
+                                    .foregroundStyle(Color.primary).monospacedDigit()
+                                Text("変更").foregroundStyle(Color.accentColor)
+                            }
+                            .font(.footnote.weight(.semibold))
+                        }
                     }
                     if let best = store.best(ex) {
                         reference("自己ベスト", "\(store.scoreLabel(ex)) \(formatNumber(best))\(store.unit(ex))")
@@ -247,6 +274,9 @@ struct SetInputView: View {
             }
             .padding(20)
             .padding(.bottom, 80)
+        }
+        .sheet(isPresented: $editingMenu) {
+            ExerciseEditor(draft: ex, isNew: false).environmentObject(store)
         }
         .fullScreenCover(isPresented: $showTimer) {
             HiitTimerView(name: ex.name, rounds: Int(reps), work: Int(weight), rest: Int(interval), prep: Int(prep)) { doneRounds in
