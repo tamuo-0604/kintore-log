@@ -69,6 +69,13 @@ struct RestTimerBar: View {
 
 // MARK: - 共通部品
 
+/// 休憩時間の表示（90 → "1分30秒"、240 → "4分"）
+func restText(_ seconds: Double) -> String {
+    let s = Int(seconds)
+    if s < 60 { return "\(s)秒" }
+    return s % 60 == 0 ? "\(s / 60)分" : "\(s / 60)分\(s % 60)秒"
+}
+
 struct Tile: View {
     let label: String
     let value: String
@@ -87,6 +94,20 @@ struct Tile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+/// 「● 背中・● 脚」のようなカテゴリ表示。複数あれば並べて出す
+struct PartsLabel: View {
+    let parts: [String]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(parts, id: \.self) { Circle().fill(bodyPart($0).color).frame(width: 8, height: 8) }
+            }
+            Text(parts.map { bodyPart($0).name }.joined(separator: "・")).font(.caption.bold()).foregroundStyle(.secondary)
+        }
     }
 }
 

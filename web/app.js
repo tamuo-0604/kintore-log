@@ -37,15 +37,24 @@ const KINDS = {
   weight: '重量 × 回数', body: '回数のみ（自重）', time: '時間（秒）',
   hiit: 'HIIT（タイマー）', cardio: '距離 × 時間（ランニングなど）',
 };
-const DATA_VERSION = 5; // 5 で筋肉量・ウエスト・目標体重を追加
-//   これまでの版: 2 で HIIT・有酸素、3 で HIIT の開始前の準備時間、4 で体重・身長を追加
+const DATA_VERSION = 6; // 6 でカテゴリの複数選択と、メニューごとの休憩時間を追加
+//   これまでの版: 2 で HIIT・有酸素、3 で HIIT の開始前の準備時間、4 で体重・身長、5 で筋肉量・ウエスト・目標体重
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// 初期メニューの「関わる部位」と「セット間の休憩（秒）」。高重量の種目ほど休憩を長めにしている
+const SEED_EXTRA = {
+  'bench-press': { restSec: 240 }, 'dumbbell-press': { restSec: 120 }, 'push-up': { parts: ['chest', 'arms'], restSec: 60 },
+  deadlift: { parts: ['back', 'legs'], restSec: 240 }, 'lat-pulldown': { restSec: 120 }, 'pull-up': { parts: ['back', 'arms'], restSec: 120 },
+  squat: { restSec: 240 }, 'leg-press': { restSec: 180 }, 'bulgarian-squat': { restSec: 90 },
+  'shoulder-press': { parts: ['shoulders', 'arms'], restSec: 120 }, 'side-raise': { restSec: 60 },
+  'arm-curl': { restSec: 60 }, 'triceps-pressdown': { restSec: 60 }, crunch: { restSec: 60 }, plank: { restSec: 60 },
+};
 
 // 最初から入っているメニュー。id を固定しているので、どの端末でも「同じメニュー」として同期できる
 function seedExercises() {
   const E = (key, name, part, kind, weight, reps, step = 2.5) =>
-    ({ id: 'seed-' + key, name, part, kind, step, defWeight: weight, defReps: reps, archived: false, rest: 10, prep: 10, u: 0 });
+    ({ id: 'seed-' + key, name, part, parts: [part], kind, step, defWeight: weight, defReps: reps, archived: false, rest: 10, prep: 10, restSec: 0, u: 0, ...SEED_EXTRA[key] });
   return [
     E('bench-press', 'ベンチプレス', 'chest', 'weight', 40, 10),
     E('dumbbell-press', 'ダンベルプレス', 'chest', 'weight', 14, 10, 2),
@@ -73,6 +82,8 @@ function seedExercises() {
 
 /* データの形
  *   exercises: メニュー。u は最終更新時刻（ミリ秒）
+ *              part=メインのカテゴリ（色や並びに使う）、parts=関わるカテゴリすべて（part を含む）
+ *              restSec=セット間の休憩（秒）。0 なら設定の標準の休憩時間を使う
  *   sets:      記録。{ id, exId, date:'YYYY-MM-DD', ts, weight, reps, u }
  *              weight / reps の意味は記録タイプで変わる:
  *                weight … 重量(kg) / 回数      body … (未使用) / 回数     time … (未使用) / 秒数
@@ -99,10 +110,18 @@ function normalize(raw) {
   if (!raw || !Array.isArray(raw.exercises) || !Array.isArray(raw.sets)) return null;
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
   const del = raw.deleted || {};
-  const exercises = raw.exercises.filter((e) => e && e.id && e.name).map((e) => ({
+  const validPart = (p) => PARTS.some((x) => x.id === p);
+  const exercises = raw.exercises.filter((e) => e && e.id && e.name).map((e) => {
+    // 古い版のデータの初期メニューには、新しく決めた部位と休憩時間を入れる
+    const extra = num(raw.version, 1) < 6 && String(e.id).startsWith('seed-') ? SEED_EXTRA[String(e.id).slice(5)] || {} : {};
+    const main = validPart(e.part) ? e.part : 'other';
+    const parts = [...new Set([main, ...(Array.isArray(e.parts) ? e.parts : extra.parts || []).filter(validPart)])];
+    return {
     id: String(e.id),
     name: String(e.name).slice(0, 40),
-    part: PARTS.some((p) => p.id === e.part) ? e.part : 'other',
+    part: main,
+    parts,
+    restSec: Math.min(900, Math.max(0, num(e.restSec != null ? e.restSec : extra.restSec))),
     kind: KINDS[e.kind] ? e.kind : 'weight',
     step: num(e.step, 2.5) > 0 ? num(e.step, 2.5) : 2.5,
     defWeight: Math.max(0, num(e.defWeight)),
@@ -111,7 +130,8 @@ function normalize(raw) {
     rest: Math.max(0, num(e.rest, 10)), // HIIT のインターバル秒数
     prep: Math.min(600, Math.max(0, num(e.prep, 10))), // HIIT の開始前の準備秒数
     u: num(e.u),
-  }));
+    };
+  });
   // 古い版のデータには、あとから追加した初期メニュー（HIIT・有酸素）を足す。自分で消したものは足さない
   if (num(raw.version, 1) < 2) {
     for (const e of seedExercises().filter((x) => x.kind === 'hiit' || x.kind === 'cardio')) {
@@ -289,6 +309,12 @@ const ICON = {
 const setKids = (el, ...kids) => el.replaceChildren(...h('div', {}, ...kids).childNodes);
 const icon = (name) => h('span', { class: 'ic', html: ICON[name], 'aria-hidden': 'true' });
 const partDot = (part) => h('i', { class: 'dot', style: `background:var(--p-${part})` });
+const exParts = (ex) => (ex.parts && ex.parts.length ? ex.parts : [ex.part]);
+// 「● 背中・● 脚」のような、メニューのカテゴリ表示
+const partsLabel = (ex) => [h('span', { class: 'dots' }, exParts(ex).map(partDot)), exParts(ex).map(partName).join('・')];
+// そのメニューのセット間の休憩（秒）。メニューで決めていなければ、設定の標準の時間
+const restFor = (ex) => (ex.restSec > 0 ? ex.restSec : state.settings.restSec);
+const fmtRest = (sec) => (sec < 60 ? `${sec}秒` : sec % 60 ? `${Math.floor(sec / 60)}分${sec % 60}秒` : `${sec / 60}分`);
 
 let toastTimer;
 function toast(msg, kind) {
@@ -759,7 +785,7 @@ function recordSet() {
     toast(`自己ベスト更新！ ${scoreLabel(ex)} ${fmtNum(score(ex, s))}${scoreUnit(ex)}`, 'pr');
   } else toast(`${fmtSet(ex, s)} を記録しました`);
   // セット間の休憩タイマーは筋トレ系だけ（HIIT・有酸素では出さない）
-  if (state.settings.restAuto && ui.date === today() && !['hiit', 'cardio'].includes(ex.kind)) startRest(state.settings.restSec);
+  if (state.settings.restAuto && ui.date === today() && !['hiit', 'cardio'].includes(ex.kind)) startRest(restFor(ex));
   render();
 }
 
@@ -799,7 +825,7 @@ function inputPanel() {
   return h('section', { class: `panel k-${ex.kind}` },
     h('header', { class: 'panel-head' },
       h('div', {},
-        h('div', { class: 'eyebrow' }, partDot(ex.part), partName(ex.part)),
+        h('div', { class: 'eyebrow' }, partsLabel(ex)),
         h('h2', {}, ex.name)),
       h('button', { type: 'button', class: 'icon-btn sheet-close', 'aria-label': '閉じる', onclick: () => { ui.exId = null; render(); } }, icon('close'))),
 
@@ -807,6 +833,9 @@ function inputPanel() {
       h('div', { class: 'ref' },
         h('span', { class: 'ref-k' }, last ? `前回 ${md(last.date)}` : '前回'),
         h('span', { class: 'ref-v' }, last ? last.sets.map((s) => fmtSet(ex, s)).join(' / ') : 'はじめての記録です')),
+      state.settings.restAuto && !['hiit', 'cardio'].includes(ex.kind) && h('div', { class: 'ref' },
+        h('span', { class: 'ref-k' }, '休憩'),
+        h('span', { class: 'ref-v' }, `${fmtRest(restFor(ex))}${ex.restSec > 0 ? '' : '（標準）'}`)),
       best != null && h('div', { class: 'ref' },
         h('span', { class: 'ref-k' }, '自己ベスト'),
         h('span', { class: 'ref-v' }, `${scoreLabel(ex)} ${fmtNum(best)}${scoreUnit(ex)}`))),
@@ -851,8 +880,8 @@ function viewLog() {
   const daySets = setsOn(ui.date);
   const dayVol = daySets.reduce((a, s) => a + volume(exById(s.exId), s), 0);
   const active = state.exercises.filter((e) => !e.archived);
-  const usedParts = PARTS.filter((p) => active.some((e) => e.part === p.id));
-  const list = active.filter((e) => ui.part === 'all' || e.part === ui.part);
+  const usedParts = PARTS.filter((p) => active.some((e) => exParts(e).includes(p.id)));
+  const list = active.filter((e) => ui.part === 'all' || exParts(e).includes(ui.part));
 
   const dateInput = h('input', {
     type: 'date', class: 'date-input', value: ui.date, max: today(), 'aria-label': '記録する日',
@@ -888,7 +917,7 @@ function viewLog() {
             type: 'button', class: 'ex-card' + (ui.exId === ex.id ? ' on' : '') + (n ? ' done' : ''),
             onclick: () => { selectExercise(ex); render(); },
           },
-            h('span', { class: 'eyebrow' }, partDot(ex.part), partName(ex.part)),
+            h('span', { class: 'eyebrow' }, partsLabel(ex)),
             h('span', { class: 'ex-name' }, ex.name),
             h('span', { class: 'ex-sub' }, last ? `前回 ${md(last.date)}・${fmtSet(ex, last.sets[0])}` : '記録なし'),
             n > 0 && h('span', { class: 'badge' }, `${n}セット`));
@@ -1068,7 +1097,8 @@ function viewStats() {
   // 直近4週の部位バランス（セット数）
   const from = addDays(t, -27);
   const byPart = PARTS.map((p) => ({
-    p, n: state.sets.filter((s) => s.date >= from && (exById(s.exId) || {}).part === p.id).length,
+    // 複数のカテゴリに関わるメニュー（デッドリフトなど）は、それぞれのカテゴリに数える
+    p, n: state.sets.filter((s) => { const ex = exById(s.exId); return s.date >= from && ex && exParts(ex).includes(p.id); }).length,
   })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
   const maxPart = Math.max(1, ...byPart.map((x) => x.n));
 
@@ -1262,7 +1292,8 @@ function viewBody() {
 
 function exerciseDialog(ex) {
   const isNew = !ex;
-  const d = ex ? { ...ex } : { name: '', part: 'chest', kind: 'weight', step: 2.5, defWeight: 20, defReps: 10, rest: 10, prep: 10 };
+  const d = ex ? { ...ex, parts: [...exParts(ex)] }
+    : { name: '', part: 'chest', parts: ['chest'], kind: 'weight', step: 2.5, defWeight: 20, defReps: 10, rest: 10, prep: 10, restSec: 0 };
   const numField = (label, val, set, dec) => h('label', { class: 'field' }, h('span', {}, label),
     h('input', { type: 'number', inputMode: dec ? 'decimal' : 'numeric', step: 'any', min: '0', value: String(val), oninput: (e) => set(parseFloat(e.target.value) || 0) }));
   // 記録のしかたを変えたら、その方式に合う初期値に入れ替える
@@ -1276,18 +1307,23 @@ function exerciseDialog(ex) {
   const draw = () => setKids(body,
     h('label', { class: 'field' }, h('span', {}, 'メニュー名'),
       h('input', { type: 'text', value: d.name, maxLength: 40, placeholder: '例: インクラインベンチプレス', oninput: (e) => { d.name = e.target.value; } })),
-    h('div', { class: 'field' }, h('span', {}, 'カテゴリ'),
+    h('div', { class: 'field' }, h('span', {}, 'カテゴリ（複数選べます）'),
       h('div', { class: 'chips' }, PARTS.map((p) => h('button', {
-        type: 'button', class: 'chip' + (d.part === p.id ? ' on' : ''), onclick: () => {
-          d.part = p.id;
-          if (isNew) { // カテゴリに合う記録方式を自動で選ぶ
-            if (p.id === 'hiit') setKind('hiit');
-            else if (p.id === 'cardio') setKind('cardio');
-            else if (d.kind === 'hiit' || d.kind === 'cardio') setKind('weight');
+        type: 'button', class: 'chip' + (d.parts.includes(p.id) ? ' on' : ''), 'aria-pressed': String(d.parts.includes(p.id)), onclick: () => {
+          if (d.parts.includes(p.id)) {
+            if (d.parts.length === 1) return toast('カテゴリは1つ以上選んでください');
+            d.parts = d.parts.filter((x) => x !== p.id);
+          } else {
+            d.parts.push(p.id);
+            if (isNew && p.id === 'hiit') setKind('hiit'); // カテゴリに合う記録方式を自動で選ぶ
+            if (isNew && p.id === 'cardio') setKind('cardio');
           }
+          if (isNew && !d.parts.some((x) => x === 'hiit' || x === 'cardio') && (d.kind === 'hiit' || d.kind === 'cardio')) setKind('weight');
+          d.part = d.parts[0];
           draw();
         },
-      }, partDot(p.id), p.name)))),
+      }, partDot(p.id), p.name))),
+      d.parts.length > 1 && h('p', { class: 'hint' }, `メインは「${partName(d.parts[0])}」（最初に選んだもの）。分析の部位バランスでは、選んだカテゴリすべてに数えます。`)),
     h('label', { class: 'field' }, h('span', {}, '記録のしかた'),
       h('select', { class: 'select wide', onchange: (e) => { setKind(e.target.value); draw(); } },
         Object.entries(KINDS).map(([k, v]) => h('option', { value: k, selected: d.kind === k }, v)))),
@@ -1311,7 +1347,12 @@ function exerciseDialog(ex) {
         numField('最初の時間 (分)', Math.round(d.defReps / 6) / 10, (v) => { d.defReps = Math.round(v * 60); }, true)),
       h('p', { class: 'hint' }, '距離を 0 にすると、時間だけを記録するメニューになります（バイクなど）。')],
     (d.kind === 'weight' || d.kind === 'body' || d.kind === 'time') && h('label', { class: 'field' }, h('span', {}, d.kind === 'time' ? '最初の秒数' : '最初の回数'),
-      h('input', { type: 'number', inputMode: 'numeric', min: '1', value: String(d.defReps), oninput: (e) => { d.defReps = parseInt(e.target.value, 10) || 0; } })));
+      h('input', { type: 'number', inputMode: 'numeric', min: '1', value: String(d.defReps), oninput: (e) => { d.defReps = parseInt(e.target.value, 10) || 0; } })),
+    (d.kind === 'weight' || d.kind === 'body' || d.kind === 'time') && h('div', { class: 'field' }, h('span', {}, 'セット間の休憩'),
+      h('div', { class: 'chips' }, [0, 60, 90, 120, 180, 240, 300].map((sec) => h('button', {
+        type: 'button', class: 'chip' + (d.restSec === sec ? ' on' : ''), onclick: () => { d.restSec = sec; draw(); },
+      }, sec ? fmtRest(sec) : `標準（${fmtRest(state.settings.restSec)}）`))),
+      h('p', { class: 'hint' }, '記録したあとに始まる休憩タイマーの時間です。「標準」は設定の休憩時間に従います。')));
   draw();
 
   const n = ex ? state.sets.filter((s) => s.exId === ex.id).length : 0;
@@ -1349,7 +1390,7 @@ function exportCsv() {
   for (const s of [...state.sets].sort((a, b) => a.date.localeCompare(b.date) || a.ts - b.ts)) {
     const ex = exById(s.exId); if (!ex) continue;
     const k = ex.kind;
-    rows.push([s.date, q(ex.name), partName(ex.part),
+    rows.push([s.date, q(ex.name), q(exParts(ex).map(partName).join('・')),
       k === 'weight' ? s.weight : '',
       k === 'time' || k === 'cardio' ? '' : s.reps,
       k === 'time' || k === 'cardio' ? s.reps : k === 'hiit' ? s.reps * s.weight : '',
@@ -1437,8 +1478,11 @@ function viewMenu() {
           list.map((ex) => h('div', { class: 'row' + (ex.archived ? ' off' : '') },
             h('button', { type: 'button', class: 'row-main', onclick: () => exerciseDialog(ex) },
               h('b', {}, ex.name),
-              h('small', {}, ex.kind === 'weight' ? `重量×回数・${ex.step}kg刻み`
-                : ex.kind === 'hiit' ? `${ex.defReps}本・高強度${ex.defWeight}秒／休憩${ex.rest}秒` : KINDS[ex.kind])),
+              h('small', {}, [
+                exParts(ex).length > 1 && exParts(ex).map(partName).join('・'),
+                ex.kind === 'weight' ? `${ex.step}kg刻み` : ex.kind === 'hiit' ? `${ex.defReps}本・高強度${ex.defWeight}秒／休憩${ex.rest}秒` : KINDS[ex.kind],
+                !['hiit', 'cardio'].includes(ex.kind) && `休憩 ${fmtRest(restFor(ex))}`,
+              ].filter(Boolean).join('・'))),
             h('input', {
               type: 'checkbox', class: 'switch', checked: !ex.archived, 'aria-label': `${ex.name}を記録画面に表示`,
               onchange: (e) => { ex.archived = !e.target.checked; ex.u = Date.now(); save(); render(); },
@@ -1451,7 +1495,7 @@ function viewMenu() {
       h('section', { class: 'card list' },
         h('div', { class: 'eyebrow' }, '休憩タイマー'),
         toggle('記録したら自動でスタート', 'セット間の休憩をカウントダウン', 'restAuto'),
-        h('div', { class: 'row' }, h('span', {}, h('b', {}, '休憩時間')),
+        h('div', { class: 'row' }, h('span', {}, h('b', {}, '標準の休憩時間'), h('small', {}, 'メニューで決めていないときに使います')),
           h('div', { class: 'chips' }, [60, 90, 120, 180].map((s) => h('button', {
             type: 'button', class: 'chip' + (st.restSec === s ? ' on' : ''), onclick: () => { st.restSec = s; st.u = Date.now(); save(); render(); },
           }, s < 120 ? `${s}秒` : `${s / 60}分`)))),

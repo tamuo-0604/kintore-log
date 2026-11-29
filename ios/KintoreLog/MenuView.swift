@@ -22,8 +22,7 @@ struct MenuView: View {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(ex.name).foregroundStyle(Color.primary)
-                                            Text(kindNames.first(where: { $0.id == ex.kind })?.name ?? "")
-                                                .font(.caption).foregroundStyle(.secondary)
+                                            Text(subtitle(ex)).font(.caption).foregroundStyle(.secondary)
                                         }
                                         Spacer()
                                         if ex.archived {
@@ -60,16 +59,20 @@ struct MenuView: View {
                     Text("体重・体脂肪率・ウエスト・身長をヘルスケアから読み込み、このアプリで記録した値はヘルスケアにも保存します。HIIT と有酸素はワークアウトとして保存します。読み込めないときは、iPhone の「設定」→「ヘルスケア」→「データアクセスとデバイス」→「筋トレログ」で許可を確認してください。")
                 }
 
-                Section("休憩タイマー") {
+                Section {
                     Toggle("記録したら自動でスタート", isOn: $store.data.settings.restAuto)
                         .onChange(of: store.data.settings.restAuto) { store.touchSettings() }
-                    Picker("休憩時間", selection: $store.data.settings.restSec) {
+                    Picker("標準の休憩時間", selection: $store.data.settings.restSec) {
                         Text("60秒").tag(60.0)
                         Text("90秒").tag(90.0)
                         Text("2分").tag(120.0)
                         Text("3分").tag(180.0)
                     }
                     .onChange(of: store.data.settings.restSec) { store.touchSettings() }
+                } header: {
+                    Text("休憩タイマー")
+                } footer: {
+                    Text("メニューごとに休憩時間を決めていないときは、この時間を使います。")
                 }
 
                 Section {
@@ -112,7 +115,16 @@ struct MenuView: View {
             }
         }
     }
+
+    private func subtitle(_ ex: Exercise) -> String {
+        var items: [String] = []
+        if ex.allParts.count > 1 { items.append(ex.allParts.map { bodyPart($0).name }.joined(separator: "・")) }
+        items.append(kindNames.first(where: { $0.id == ex.kind })?.name ?? "")
+        if ex.kind != "hiit" && ex.kind != "cardio" { items.append("休憩 " + restText(store.restSeconds(ex))) }
+        return items.joined(separator: "・")
+    }
 }
+
 
 struct ExerciseEditor: View {
     @EnvironmentObject var store: Store
@@ -128,11 +140,39 @@ struct ExerciseEditor: View {
                     TextField("例: インクラインベンチプレス", text: $draft.name)
                 }
                 Section {
-                    Picker("部位", selection: $draft.part) {
-                        ForEach(bodyParts) { p in Text(p.name).tag(p.id) }
-                    }
                     Picker("記録のしかた", selection: $draft.kind) {
                         ForEach(kindNames) { k in Text(k.name).tag(k.id) }
+                    }
+                }
+                Section {
+                    ForEach(bodyParts) { p in
+                        Button { toggle(p.id) } label: {
+                            HStack {
+                                Circle().fill(p.color).frame(width: 10, height: 10)
+                                Text(p.name).foregroundStyle(Color.primary)
+                                if draft.allParts.first == p.id && draft.allParts.count > 1 {
+                                    Text("メイン").font(.caption2.bold()).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if draft.allParts.contains(p.id) {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("カテゴリ（複数選べます）")
+                } footer: {
+                    Text("最初に選んだものがメインになり、色や一覧の並びに使います。")
+                }
+                if draft.kind == "weight" || draft.kind == "body" || draft.kind == "time" {
+                    Section {
+                        Picker("セット間の休憩", selection: Binding(get: { draft.restSec ?? 0 }, set: { draft.restSec = $0 })) {
+                            Text("標準（\(restText(store.data.settings.restSec))）").tag(0.0)
+                            ForEach([60.0, 90, 120, 180, 240, 300], id: \.self) { Text(restText($0)).tag($0) }
+                        }
+                    } footer: {
+                        Text("記録したあとに始まる休憩タイマーの時間です。")
                     }
                 }
                 Section("最初の値") {
@@ -183,6 +223,19 @@ struct ExerciseEditor: View {
                 }
             }
         }
+    }
+
+    /// カテゴリのオン・オフ。最後の 1 つは外せない
+    private func toggle(_ id: String) {
+        var list = draft.allParts
+        if let i = list.firstIndex(of: id) {
+            guard list.count > 1 else { return }
+            list.remove(at: i)
+        } else {
+            list.append(id)
+        }
+        draft.parts = list
+        draft.part = list[0]
     }
 
     private func numberRow(_ label: String, _ value: Binding<Double>) -> some View {

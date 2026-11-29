@@ -10,11 +10,11 @@ struct LogView: View {
     private var daySets: [WorkoutSet] { store.sets(on: date) }
 
     private var exercises: [Exercise] {
-        store.data.exercises.filter { !$0.archived && (partFilter == "all" || $0.part == partFilter) }
+        store.data.exercises.filter { !$0.archived && (partFilter == "all" || $0.allParts.contains(partFilter)) }
     }
 
     private var usedParts: [BodyPart] {
-        bodyParts.filter { p in store.data.exercises.contains { !$0.archived && $0.part == p.id } }
+        bodyParts.filter { p in store.data.exercises.contains { !$0.archived && $0.allParts.contains(p.id) } }
     }
 
     var body: some View {
@@ -83,7 +83,7 @@ struct LogView: View {
         let last = store.lastSession(ex.id, before: date)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                PartLabel(part: ex.part)
+                PartsLabel(parts: ex.allParts)
                 Spacer()
                 if count > 0 {
                     Text("\(count)セット")
@@ -141,7 +141,7 @@ struct SetInputView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {
-                        PartLabel(part: ex.part)
+                        PartsLabel(parts: ex.allParts)
                         Text(ex.name).font(.title.weight(.heavy))
                     }
                     Spacer()
@@ -154,6 +154,9 @@ struct SetInputView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     reference(last.map { "前回 \(Day.short($0.date))" } ?? "前回",
                               last.map { $0.sets.map { s in store.text(ex, s) }.joined(separator: " / ") } ?? "はじめての記録です")
+                    if store.data.settings.restAuto && ex.kind != "hiit" && ex.kind != "cardio" {
+                        reference("休憩", restText(store.restSeconds(ex)) + ((ex.restSec ?? 0) > 0 ? "" : "（標準）"))
+                    }
                     if let best = store.best(ex) {
                         reference("自己ベスト", "\(store.scoreLabel(ex)) \(formatNumber(best))\(store.unit(ex))")
                     }

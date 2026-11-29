@@ -7,7 +7,7 @@ import SwiftUI
 struct Exercise: Codable, Identifiable, Hashable {
     var id: String
     var name: String
-    var part: String      // chest / back / legs / shoulders / arms / abs / other
+    var part: String      // メインのカテゴリ（色や並びに使う）: chest / back / legs / shoulders / arms / abs / hiit / cardio / other
     var kind: String      // weight=重量×回数 / body=回数のみ / time=秒数 / hiit=HIIT / cardio=距離×時間
     var step: Double
     var defWeight: Double
@@ -16,7 +16,21 @@ struct Exercise: Codable, Identifiable, Hashable {
     var u: Double? = nil  // 最終更新時刻（ミリ秒）。同期で「新しいほう」を選ぶのに使う
     var rest: Double? = nil // HIIT のインターバル秒数
     var prep: Double? = nil // HIIT の開始前の準備秒数
+    var parts: [String]? = nil // 関わるカテゴリすべて（part を含む）。デッドリフトなら背中と脚
+    var restSec: Double? = nil // セット間の休憩（秒）。0 か nil なら設定の標準の休憩時間
+
+    /// 関わるカテゴリ（古いデータで parts がなければ、メインだけ）
+    var allParts: [String] { (parts?.isEmpty == false) ? parts! : [part] }
 }
+
+/// 初期メニューの「関わる部位」と「セット間の休憩（秒）」（PWA 版と同じ値）。高重量の種目ほど休憩を長めにしている
+let seedExtras: [String: (parts: [String]?, rest: Double)] = [
+    "bench-press": (nil, 240), "dumbbell-press": (nil, 120), "push-up": (["chest", "arms"], 60),
+    "deadlift": (["back", "legs"], 240), "lat-pulldown": (nil, 120), "pull-up": (["back", "arms"], 120),
+    "squat": (nil, 240), "leg-press": (nil, 180), "bulgarian-squat": (nil, 90),
+    "shoulder-press": (["shoulders", "arms"], 120), "side-raise": (nil, 60),
+    "arm-curl": (nil, 60), "triceps-pressdown": (nil, 60), "crunch": (nil, 60), "plank": (nil, 60),
+]
 
 struct WorkoutSet: Codable, Identifiable, Hashable {
     var id: String
@@ -167,7 +181,7 @@ final class Store: ObservableObject {
         fileURL = dir.appendingPathComponent("kintore-log.json")
         if let raw = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(AppData.self, from: raw) {
-            data = decoded
+            data = Store.migrate(decoded)
         } else {
             data = Store.defaultData()
         }
@@ -180,12 +194,25 @@ final class Store: ObservableObject {
     }
 
     static func newID() -> String { UUID().uuidString.lowercased() }
+
+    /// 古いデータの初期メニューに、あとから決めた部位と休憩時間を入れる（自分で変えた値はそのまま）
+    static func migrate(_ old: AppData) -> AppData {
+        var d = old
+        for i in d.exercises.indices where d.exercises[i].id.hasPrefix("seed-") {
+            guard let extra = seedExtras[String(d.exercises[i].id.dropFirst(5))] else { continue }
+            if d.exercises[i].parts == nil { d.exercises[i].parts = extra.parts ?? [d.exercises[i].part] }
+            if d.exercises[i].restSec == nil { d.exercises[i].restSec = extra.rest }
+        }
+        return d
+    }
     static var nowMs: Double { Date().timeIntervalSince1970 * 1000 }
 
     static func defaultData() -> AppData {
         // id は PWA 版と同じ固定値。どの端末でも「同じメニュー」として扱える
         func e(_ key: String, _ name: String, _ part: String, _ kind: String, _ w: Double, _ r: Double, _ step: Double = 2.5) -> Exercise {
-            Exercise(id: "seed-" + key, name: name, part: part, kind: kind, step: step, defWeight: w, defReps: r, archived: false, u: 0, rest: 10, prep: 10)
+            let extra = seedExtras[key]
+            return Exercise(id: "seed-" + key, name: name, part: part, kind: kind, step: step, defWeight: w, defReps: r, archived: false,
+                            u: 0, rest: 10, prep: 10, parts: extra?.parts ?? [part], restSec: extra?.rest ?? 0)
         }
         var hiit3030 = e("hiit-30-30", "HIIT 30-30", "hiit", "hiit", 30, 10)
         hiit3030.rest = 30
@@ -220,6 +247,12 @@ final class Store: ObservableObject {
     }
 
     // MARK: 参照
+
+    /// そのメニューのセット間の休憩（秒）。メニューで決めていなければ設定の標準の時間
+    func restSeconds(_ ex: Exercise) -> Double {
+        if let r = ex.restSec, r > 0 { return r }
+        return data.settings.restSec
+    }
 
     func exercise(_ id: String) -> Exercise? { data.exercises.first(where: { $0.id == id }) }
 
@@ -311,7 +344,7 @@ final class Store: ObservableObject {
         if date == Day.today { HealthSync.shared.recordWorkout(ex, s) } // HIIT・有酸素はヘルスケアにも保存
         // セット間の休憩タイマーは筋トレ系だけ
         if data.settings.restAuto && date == Day.today && ex.kind != "hiit" && ex.kind != "cardio" {
-            restEnd = Date().addingTimeInterval(data.settings.restSec)
+            restEnd = Date().addingTimeInterval(restSeconds(ex))
         }
         if let b = previousBest { return score(ex, s) > b + 1e-9 }
         return false
