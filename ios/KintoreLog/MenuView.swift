@@ -72,7 +72,7 @@ struct MenuView: View {
                 } header: {
                     Text("休憩タイマー")
                 } footer: {
-                    Text("メニューごとに休憩時間を決めていないときは、この時間を使います。")
+                    Text("メニューごとに休憩時間を決めていないときは、この時間を使います。休憩が終わると通知でお知らせします（画面を消していても届きます）。")
                 }
 
                 Section {
@@ -191,7 +191,7 @@ struct ExerciseEditor: View {
                                 ForEach([0.5, 1, 2, 2.5, 5, 10], id: \.self) { v in Text(formatNumber(v)).tag(v) }
                             }
                         }
-                        numberRow(draft.kind == "time" ? "秒数" : "回数", $draft.defReps)
+                        numberRow(draft.kind == "time" ? "目標の秒数" : "目標の回数", $draft.defReps)
                     }
                 }
                 if !isNew {

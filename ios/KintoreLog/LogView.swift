@@ -126,6 +126,7 @@ struct SetInputView: View {
     @State private var prep: Double = 10       // HIIT の開始前の準備秒数
     @State private var showTimer = false
     @State private var editingMenu = false
+    @State private var undoID: String?         // 直前に記録したセット（「元に戻す」用）
 
     var body: some View {
         if let ex = store.exercise(exerciseID) {
@@ -224,11 +225,34 @@ struct SetInputView: View {
                     .buttonStyle(.plain)
                 }
 
+                // 今日の目安（1 セット目のときだけ）
+                if todays.isEmpty, let sug = store.suggestion(ex, before: date) {
+                    let applied = reps == sug.reps && (ex.kind != "weight" || weight == sug.weight)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sug.up ? "今日の目安 ↑" : "今日の目安").font(.caption.bold())
+                                .foregroundStyle(sug.up ? Color.accentColor : Color.secondary)
+                            Text(store.text(ex, WorkoutSet(id: "", exId: ex.id, date: date, ts: 0, weight: sug.weight, reps: sug.reps)))
+                                .font(.title3.weight(.heavy).monospacedDigit())
+                            Text(sug.reason).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if applied {
+                            Text("入力済み").font(.caption.bold()).foregroundStyle(.secondary)
+                        } else {
+                            Button("この内容にする") {
+                                if ex.kind == "weight" { weight = sug.weight }
+                                reps = sug.reps
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(12)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(sug.up ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.3)))
+                }
+
                 Button {
-                    guard reps > 0 else { return }
-                    let isBest = store.addSet(ex, date: date, weight: weight, reps: reps)
-                    message = isBest ? "🏆 自己ベスト更新！" : nil
-                    recordCount += 1
+                    record(ex, weight: weight, reps: reps)
                 } label: {
                     if ex.kind == "hiit" {
                         Text("タイマーを使わずに記録だけする")
@@ -246,8 +270,39 @@ struct SetInputView: View {
                 .buttonStyle(.plain)
                 .sensoryFeedback(.success, trigger: recordCount)
 
-                if let message {
-                    Text(message).font(.headline).frame(maxWidth: .infinity)
+                // 「前回と同じ」: 前回の同じ番目のセット。前回より多くやっているときは、今日の直前のセット
+                if let same = sameAsBefore(ex, last: last?.sets ?? [], todays: todays) {
+                    Button {
+                        weight = same.0.weight
+                        reps = same.0.reps
+                        record(ex, weight: same.0.weight, reps: same.0.reps)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(same.1).foregroundStyle(.secondary)
+                            Text(store.text(ex, same.0)).fontWeight(.heavy).monospacedDigit()
+                            Text("で記録").foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if message != nil || undoID != nil {
+                    HStack {
+                        if let message { Text(message).font(.headline) }
+                        Spacer()
+                        if let id = undoID {
+                            Button("元に戻す") {
+                                store.deleteSet(id)
+                                store.restEnd = nil
+                                undoID = nil
+                                message = nil
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
                 }
 
                 if !todays.isEmpty {
@@ -297,6 +352,22 @@ struct SetInputView: View {
             interval = ex.rest ?? 10
             prep = ex.prep ?? 10
         }
+    }
+
+    /// 「前回と同じ」ボタンに使うセットと、その説明
+    private func sameAsBefore(_ ex: Exercise, last: [WorkoutSet], todays: [WorkoutSet]) -> (WorkoutSet, String)? {
+        guard ["weight", "body", "time"].contains(ex.kind) else { return nil }
+        if last.count > todays.count { return (last[todays.count], "前回の\(todays.count + 1)セット目と同じ") }
+        if let previous = todays.last { return (previous, "直前のセットと同じ") }
+        return nil
+    }
+
+    private func record(_ ex: Exercise, weight: Double, reps: Double) {
+        guard reps > 0 else { return }
+        let isBest = store.addSet(ex, date: date, weight: weight, reps: reps)
+        undoID = store.data.sets.last?.id
+        message = isBest ? "🏆 自己ベスト更新！" : nil
+        recordCount += 1
     }
 
     private func reference(_ key: String, _ value: String) -> some View {

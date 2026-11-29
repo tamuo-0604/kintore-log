@@ -172,7 +172,8 @@ func formatNumber(_ v: Double) -> String {
 
 final class Store: ObservableObject {
     @Published var data: AppData { didSet { save() } }
-    @Published var restEnd: Date?   // 休憩タイマーの終了時刻
+    /// 休憩タイマーの終了時刻。変わるたびに、終了の通知を予約し直す（nil なら取り消す）
+    @Published var restEnd: Date? { didSet { RestNotifier.schedule(at: restEnd) } }
 
     private let fileURL: URL
 
@@ -247,6 +248,23 @@ final class Store: ObservableObject {
     }
 
     // MARK: 参照
+
+    /// 今日の目安（重量アップの提案）。PWA 版と同じ決め方:
+    /// 前回の一番重いセットの重量で、すべてのセットが「目標の回数」以上なら刻み 1 つぶん重くする。
+    /// 自重・秒数のメニューは、前回の最高から 1 回（5 秒）増やす
+    func suggestion(_ ex: Exercise, before date: String) -> (weight: Double, reps: Double, up: Bool, reason: String)? {
+        guard ["weight", "body", "time"].contains(ex.kind), let last = lastSession(ex.id, before: date) else { return nil }
+        let target = ex.defReps
+        if ex.kind == "weight" {
+            guard let top = last.sets.map(\.weight).max(), top > 0 else { return nil }
+            let hit = last.sets.filter { $0.weight == top }.allSatisfy { $0.reps >= target }
+            return hit
+                ? (((top + ex.step) * 100).rounded() / 100, target, true, "前回 \(formatNumber(top))kg で全セット \(Int(target))回以上できたので")
+                : (top, target, false, "前回 \(formatNumber(top))kg で \(Int(target))回に届かないセットがあったので、同じ重量で")
+        }
+        let best = last.sets.map(\.reps).max() ?? 0
+        return (0, best + (ex.kind == "time" ? 5 : 1), true, "前回の最高から 1 段階アップ")
+    }
 
     /// そのメニューのセット間の休憩（秒）。メニューで決めていなければ設定の標準の時間
     func restSeconds(_ ex: Exercise) -> Double {

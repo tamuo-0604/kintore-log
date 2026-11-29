@@ -447,3 +447,23 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .rest-chips { gap: 6px; padding: 4px 0 2px; }
 .rest-chips .chip { min-height: 34px; padding: 0 12px; font-size: 13px; background: var(--surface); }
 .rest-chips .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+/* 記録後の「元に戻す」 */
+#toast.has-act { pointer-events: auto; padding-right: 8px; }
+.toast-act { margin-left: 6px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 800;
+  background: color-mix(in srgb, currentColor 16%, transparent); color: inherit; white-space: nowrap; }
+
+/* 今日の目安 */
+.suggest { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); }
+.suggest.up { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.suggest-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.suggest-k { font-size: 12px; font-weight: 700; color: var(--text-2); }
+.suggest.up .suggest-k { color: var(--accent); }
+.suggest-main b { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.suggest-main small { color: var(--text-3); }
+.suggest-done { font-size: 12px; font-weight: 700; color: var(--text-3); white-space: nowrap; }
+
+/* 前回と同じで記録 */
+.btn.same { width: 100%; min-height: 52px; margin-top: 8px; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.btn.same b { color: var(--text); font-size: 17px; font-variant-numeric: tabular-nums; }
+.btn.same small { color: var(--text-2); font-size: 14px; }

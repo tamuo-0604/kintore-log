@@ -1,8 +1,13 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct KintoreLogApp: App {
     @StateObject private var store = Store()
+
+    init() {
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+    }
 
     var body: some Scene {
         WindowGroup {

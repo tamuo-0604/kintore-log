@@ -318,12 +318,14 @@ const restFor = (ex) => (ex.restSec > 0 ? ex.restSec : state.settings.restSec);
 const fmtRest = (sec) => (sec < 60 ? `${sec}秒` : sec % 60 ? `${Math.floor(sec / 60)}分${sec % 60}秒` : `${sec / 60}分`);
 
 let toastTimer;
-function toast(msg, kind) {
+// action: { label, run } を渡すと、「元に戻す」のようなボタンが付く
+function toast(msg, kind, action) {
   const el = document.getElementById('toast');
-  el.replaceChildren(kind === 'pr' ? icon('trophy') : '', msg);
-  el.className = 'show' + (kind ? ' ' + kind : '');
+  el.replaceChildren(kind === 'pr' ? icon('trophy') : '', h('span', {}, msg),
+    action && h('button', { type: 'button', class: 'toast-act', onclick: () => { el.className = ''; action.run(); } }, action.label));
+  el.className = 'show' + (kind ? ' ' + kind : '') + (action ? ' has-act' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = ''; }, kind === 'pr' ? 3600 : 2200);
+  toastTimer = setTimeout(() => { el.className = ''; }, action ? 4500 : kind === 'pr' ? 3600 : 2200);
 }
 
 // ダイアログ。actions: [{label, kind:'primary'|'danger'|'', run:()=>false で閉じない}]
@@ -770,10 +772,33 @@ function selectExercise(ex) {
   }
 }
 
-function recordSet() {
+/* 今日の目安（重量アップの提案）
+ * 前回の一番重いセットの重量で、すべてのセットが「目標の回数」以上できていたら、刻み 1 つぶん重くする。
+ * 届かないセットがあれば同じ重量のまま。自重・秒数のメニューは、前回の最高から 1 回（5 秒）増やす。 */
+function suggestion(ex) {
+  if (!['weight', 'body', 'time'].includes(ex.kind)) return null;
+  const last = lastSession(ex.id, ui.date);
+  if (!last) return null;
+  const target = ex.defReps;
+  if (ex.kind === 'weight') {
+    const top = Math.max(...last.sets.map((s) => s.weight));
+    if (!(top > 0)) return null;
+    const hit = last.sets.filter((s) => s.weight === top).every((s) => s.reps >= target);
+    return hit
+      ? { weight: Math.round((top + ex.step) * 100) / 100, reps: target, up: true, why: `前回 ${fmtNum(top)}kg で全セット ${target}回以上できたので` }
+      : { weight: top, reps: target, up: false, why: `前回 ${fmtNum(top)}kg で ${target}回に届かないセットがあったので、同じ重量で` };
+  }
+  const best = Math.max(...last.sets.map((s) => s.reps));
+  const inc = ex.kind === 'time' ? 5 : 1;
+  return { weight: 0, reps: best + inc, up: true, why: `前回の最高 ${fmtSet(ex, { reps: best })} から 1 段階アップ` };
+}
+
+// values を渡すとその内容で記録する（「前回と同じ」ボタン用）。渡さなければ入力中の値
+function recordSet(values) {
   const ex = exById(ui.exId);
   if (!ex) return;
   unlockAudio();
+  if (values) { ui.weight = values.weight; ui.reps = values.reps; }
   const reps = Math.round(ui.reps), weight = ['weight', 'hiit', 'cardio'].includes(ex.kind) ? ui.weight : 0;
   if (!(reps > 0)) return toast({ time: '秒数', cardio: '時間', hiit: '本数' }[ex.kind] ? `${{ time: '秒数', cardio: '時間', hiit: '本数' }[ex.kind]}を入力してください` : '回数を入力してください');
   if (ex.kind === 'hiit' && !(weight > 0)) return toast('高強度の秒数を入力してください');
@@ -783,9 +808,11 @@ function recordSet() {
   const best = prior.length ? Math.max(...prior.map((p) => score(ex, p))) : null;
   state.sets.push(s);
   save();
+  // 押し間違えたときのために「元に戻す」を付ける
+  const undo = { label: '元に戻す', run: () => { removeSet(s.id); stopRest(); save(); toast('取り消しました'); render(); } };
   if (best != null && score(ex, s) > best + 1e-9) {
-    toast(`自己ベスト更新！ ${scoreLabel(ex)} ${fmtNum(score(ex, s))}${scoreUnit(ex)}`, 'pr');
-  } else toast(`${fmtSet(ex, s)} を記録しました`);
+    toast(`自己ベスト更新！ ${scoreLabel(ex)} ${fmtNum(score(ex, s))}${scoreUnit(ex)}`, 'pr', undo);
+  } else toast(`${fmtSet(ex, s)} を記録しました`, null, undo);
   // セット間の休憩タイマーは筋トレ系だけ（HIIT・有酸素では出さない）
   if (state.settings.restAuto && ui.date === today() && !['hiit', 'cardio'].includes(ex.kind)) startRest(restFor(ex));
   render();
@@ -823,6 +850,12 @@ function inputPanel() {
   const last = lastSession(ex.id, ui.date);
   const all = setsOf(ex.id);
   const best = all.length ? Math.max(...all.map((s) => score(ex, s))) : null;
+  const sug = suggestion(ex);
+  const applied = sug && ui.reps === sug.reps && (ex.kind !== 'weight' || ui.weight === sug.weight);
+  // 「前回と同じ」: 前回の同じ番目のセット。前回より多くやっているときは、今日の直前のセット
+  const same = ['weight', 'body', 'time'].includes(ex.kind)
+    && ((last && last.sets[todays.length] && { s: last.sets[todays.length], label: `前回の${todays.length + 1}セット目と同じ` })
+      || (todays.length > 0 && { s: todays[todays.length - 1], label: '直前のセットと同じ' }));
 
   return h('section', { class: `panel k-${ex.kind}` },
     h('header', { class: 'panel-head' },
@@ -855,6 +888,15 @@ function inputPanel() {
         h('span', { class: 'ref-k' }, '自己ベスト'),
         h('span', { class: 'ref-v' }, `${scoreLabel(ex)} ${fmtNum(best)}${scoreUnit(ex)}`))),
 
+    // 今日の目安（1 セット目のときだけ出す）
+    sug && todays.length === 0 && h('div', { class: 'suggest' + (sug.up ? ' up' : '') },
+      h('div', { class: 'suggest-main' },
+        h('span', { class: 'suggest-k' }, sug.up ? '今日の目安 ↑' : '今日の目安'),
+        h('b', {}, fmtSet(ex, sug)),
+        h('small', {}, sug.why)),
+      applied ? h('span', { class: 'suggest-done' }, '入力済み')
+        : h('button', { type: 'button', class: 'btn ghost', onclick: () => { ui.weight = sug.weight || ui.weight; ui.reps = sug.reps; render(); } }, 'この内容にする')),
+
     ex.kind === 'weight' && stepper('重量', 'kg', () => ui.weight, ex.step, 0, (v) => { ui.weight = v; }),
     ex.kind === 'hiit' && [
       // 4つの設定をひと目で見られるよう 2×2 に並べる
@@ -875,9 +917,11 @@ function inputPanel() {
 
     ex.kind === 'hiit'
       ? [h('button', { type: 'button', class: 'btn primary big', onclick: startHiit }, 'タイマーをスタート'),
-        h('button', { type: 'button', class: 'btn ghost wide', onclick: recordSet }, 'タイマーを使わずに記録だけする')]
-      : h('button', { type: 'button', class: 'btn primary big', onclick: recordSet },
+        h('button', { type: 'button', class: 'btn ghost wide', onclick: () => recordSet() }, 'タイマーを使わずに記録だけする')]
+      : h('button', { type: 'button', class: 'btn primary big', onclick: () => recordSet() },
         ex.kind === 'cardio' ? '記録する' : `${todays.length + 1}セット目を記録`),
+    same && h('button', { type: 'button', class: 'btn same', onclick: () => recordSet({ weight: same.s.weight, reps: same.s.reps }) },
+      h('span', {}, same.label), h('b', {}, fmtSet(ex, same.s)), h('small', {}, 'で記録')),
 
     todays.length > 0 && h('div', { class: 'today-sets' },
       h('div', { class: 'eyebrow' }, ui.date === today() ? '今日の記録' : `${md(ui.date)} の記録`),
@@ -1361,13 +1405,14 @@ function exerciseDialog(ex) {
         numField('最初の距離 (km)', d.defWeight, (v) => { d.defWeight = v; }, true),
         numField('最初の時間 (分)', Math.round(d.defReps / 6) / 10, (v) => { d.defReps = Math.round(v * 60); }, true)),
       h('p', { class: 'hint' }, '距離を 0 にすると、時間だけを記録するメニューになります（バイクなど）。')],
-    (d.kind === 'weight' || d.kind === 'body' || d.kind === 'time') && h('label', { class: 'field' }, h('span', {}, d.kind === 'time' ? '最初の秒数' : '最初の回数'),
+    (d.kind === 'weight' || d.kind === 'body' || d.kind === 'time') && h('label', { class: 'field' }, h('span', {}, d.kind === 'time' ? '目標の秒数' : '目標の回数'),
       h('input', { type: 'number', inputMode: 'numeric', min: '1', value: String(d.defReps), oninput: (e) => { d.defReps = parseInt(e.target.value, 10) || 0; } })),
     (d.kind === 'weight' || d.kind === 'body' || d.kind === 'time') && h('div', { class: 'field' }, h('span', {}, 'セット間の休憩'),
       h('div', { class: 'chips' }, [0, 60, 90, 120, 180, 240, 300].map((sec) => h('button', {
         type: 'button', class: 'chip' + (d.restSec === sec ? ' on' : ''), onclick: () => { d.restSec = sec; draw(); },
       }, sec ? fmtRest(sec) : `標準（${fmtRest(state.settings.restSec)}）`))),
-      h('p', { class: 'hint' }, '記録したあとに始まる休憩タイマーの時間です。「標準」は設定の休憩時間に従います。')));
+      h('p', { class: 'hint' }, '記録したあとに始まる休憩タイマーの時間です。「標準」は設定の休憩時間に従います。')),
+    d.kind === 'weight' && h('p', { class: 'hint' }, '「目標の回数」は、今日の目安（重量アップの提案）の基準になります。前回すべてのセットでこの回数以上できたら、次は刻み 1 つぶん重い重量を提案します。'));
   draw();
 
   const n = ex ? state.sets.filter((s) => s.exId === ex.id).length : 0;
