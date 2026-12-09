@@ -467,3 +467,53 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .btn.same { width: 100%; min-height: 52px; margin-top: 8px; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text-2); }
 .btn.same b { color: var(--text); font-size: 17px; font-variant-numeric: tabular-nums; }
 .btn.same small { color: var(--text-2); font-size: 14px; }
+
+/* HIIT: 1本の目標回数（入力画面） */
+.hiit-target { background: var(--surface-2); border-radius: 16px; padding: 10px 8px 2px; margin: 0 0 10px; }
+.hiit-target .stepper { margin: 0; }
+.hiit-target .round { background: var(--surface); }
+.hiit-target .calc { margin: 6px 0 8px; }
+
+/* HIIT: タイマー中の目標表示と、休憩中の回数入力 */
+.hiit-round small { display: block; font-size: 14px; font-weight: 700; opacity: .75; margin-top: 2px; }
+#hiit.ph-rest.has-reps .hiit-num { font-size: clamp(72px, min(30vw, 22vh), 200px); }
+#hiit.ph-rest.has-reps .hiit-track { margin: 12px 0 8px; }
+.hiit-entry { width: min(520px, 100%); margin-top: 14px; padding: 12px 12px 14px; border-radius: 20px; background: var(--hiit-track); }
+.hiit-entry-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 800; }
+.hiit-entry-prev { font-size: 13px; font-weight: 700; opacity: .7; font-variant-numeric: tabular-nums; }
+.hiit-entry-val { display: flex; align-items: baseline; justify-content: center; gap: 4px; margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.hiit-entry-val b { font-size: 56px; font-weight: 800; line-height: 1.05; letter-spacing: -.02em; min-width: 1.2em; }
+.hiit-entry-val small { font-size: 16px; font-weight: 700; }
+.hiit-entry-val .round { align-self: center; width: 46px; height: 46px; font-size: 24px; margin: 0 10px; background: var(--surface); color: var(--text); }
+.hiit-entry-note { font-size: 13px; font-weight: 700; opacity: .75; margin-bottom: 10px; }
+.hiit-entry-chips { gap: 6px; }
+.hiit-entry-chips .chip { min-height: 44px; padding: 0 14px; font-size: 15px; font-weight: 800; background: var(--surface); color: var(--text); }
+.hiit-entry-chips .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+/* HIIT: 結果画面（合計・前回との差・1本ごとの棒グラフ） */
+.hiit-main.result { justify-content: flex-start; overflow-y: auto; margin: 0 -20px; padding: 0 20px 12px; }
+.hiit-result { margin: auto 0; width: min(520px, 100%); display: flex; flex-direction: column; align-items: center; }
+.hiit-result .hiit-title { font-size: 24px; }
+.hiit-sum small { font-size: 20px; margin-left: 4px; }
+.hiit-diff { margin-top: 6px; padding: 4px 14px; border-radius: 999px; font-size: 16px; font-weight: 800; background: var(--surface-2); font-variant-numeric: tabular-nums; }
+.hiit-diff.up { background: var(--accent); color: var(--on-accent); }
+.hiit-diff.down { color: var(--danger); }
+.hiit-bars { width: 100%; margin-top: 16px; padding: 12px 12px 10px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line); }
+.hiit-bars-plot { position: relative; height: 104px; display: flex; align-items: stretch; gap: 4px; margin-top: 16px; }
+.hiit-bars-target { position: absolute; left: 0; right: 0; height: 0; border-top: 1.5px dashed var(--text-3); pointer-events: none; }
+.hiit-bars-target span { position: absolute; right: 0; bottom: 2px; font-size: 10px; font-weight: 700; color: var(--text-2); background: var(--surface); padding: 0 4px; border-radius: 4px; }
+.hiit-bar-col { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border-radius: 8px; }
+.hiit-bar-col.on { background: var(--surface-2); }
+.hiit-bar-col:disabled { opacity: .5; }
+.hiit-bar-v { position: absolute; top: -16px; font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.hiit-bar-pair { display: flex; align-items: flex-end; justify-content: center; gap: 2px; width: 100%; height: 100%; }
+.hiit-bar-pair i { display: block; width: min(12px, 40%); border-radius: 4px 4px 0 0; transition: height .3s ease; }
+.hiit-bar-pair i.now, .hiit-bars-legend i.now { background: var(--accent); }
+.hiit-bar-pair i.now.short { opacity: .55; }
+.hiit-bar-pair i.prev, .hiit-bars-legend i.prev { background: var(--text-3); opacity: .45; }
+.hiit-bars-x { display: flex; gap: 4px; margin-top: 4px; }
+.hiit-bars-x span { flex: 1; text-align: center; font-size: 11px; font-weight: 700; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.hiit-bars-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: 12px; font-weight: 700; }
+.hiit-bars-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+.hiit-bars-legend .muted { margin-left: auto; font-weight: 600; }
+.hiit-result .hiit-entry { background: var(--surface-2); }

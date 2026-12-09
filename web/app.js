@@ -37,8 +37,9 @@ const KINDS = {
   weight: '重量 × 回数', body: '回数のみ（自重）', time: '時間（秒）',
   hiit: 'HIIT（タイマー）', cardio: '距離 × 時間（ランニングなど）',
 };
-const DATA_VERSION = 6; // 6 でカテゴリの複数選択と、メニューごとの休憩時間を追加
+const DATA_VERSION = 7; // 7 で HIIT の 1本ごとの回数（rounds）と目標回数（target）を追加
 //   これまでの版: 2 で HIIT・有酸素、3 で HIIT の開始前の準備時間、4 で体重・身長、5 で筋肉量・ウエスト・目標体重
+//   6 でカテゴリの複数選択と、メニューごとの休憩時間
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -88,6 +89,8 @@ function seedExercises() {
  *              weight / reps の意味は記録タイプで変わる:
  *                weight … 重量(kg) / 回数      body … (未使用) / 回数     time … (未使用) / 秒数
  *                hiit   … 高強度の秒数 / やった本数      cardio … 距離(km) / 時間(秒)
+ *              HIIT で目標回数を決めてタイマーを使ったときだけ、次の 2 つも入る
+ *                rounds … 1本ごとにやった回数の配列（例: [12, 12, 11, 10]）   target … 1本あたりの目標回数
  *   deleted:   削除した記録・メニューの id と削除時刻。同期のとき「他の端末でも消す」ために残す
  *   epoch:     「全削除」「バックアップから復元」をした時刻。新しいほうが丸ごと優先される
  */
@@ -144,6 +147,9 @@ function normalize(raw) {
     .map((s) => ({
       id: String(s.id || uid()), exId: String(s.exId), date: s.date, ts: num(s.ts, Date.now()),
       weight: Math.max(0, num(s.weight)), reps: Math.max(0, num(s.reps)), u: num(s.u, num(s.ts)),
+      // HIIT の 1本ごとの回数（ある記録だけ）
+      ...(Array.isArray(s.rounds) && s.rounds.length
+        ? { rounds: s.rounds.slice(0, 200).map((r) => Math.max(0, Math.round(num(r)))), target: Math.max(0, Math.round(num(s.target))) } : {}),
     }))
     .sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
   const tomb = (m) => Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {})
@@ -246,9 +252,16 @@ function pace(km, sec) {
 function fmtSet(ex, s) {
   if (ex.kind === 'weight') return `${fmtNum(s.weight)}kg × ${s.reps}`;
   if (ex.kind === 'time') return `${s.reps}秒`;
-  if (ex.kind === 'hiit') return `${s.reps}本 × ${fmtNum(s.weight)}秒`;
+  if (ex.kind === 'hiit') return `${s.reps}本 × ${fmtNum(s.weight)}秒` + (s.rounds ? `・計${sumReps(s.rounds)}回` : '');
   if (ex.kind === 'cardio') return s.weight > 0 ? `${fmtNum(s.weight)}km・${fmtMin(s.reps)}` : fmtMin(s.reps);
   return `${s.reps}回`;
+}
+
+const sumReps = (arr) => arr.reduce((a, r) => a + r, 0);
+// HIIT: 1本ごとの回数を記録した、いちばん新しい回（beforeTs より前）。比較と「今日の目安」に使う
+function lastRounds(exId, beforeTs = Infinity) {
+  const list = setsOf(exId).filter((s) => s.rounds && s.rounds.length && s.ts < beforeTs);
+  return list.length ? list[list.length - 1] : null;
 }
 
 // 指定日より前で、いちばん最近その種目をやった日のセット一覧
@@ -422,11 +435,15 @@ function startHiit() {
   if (!ex) return;
   const rounds = Math.round(ui.reps), work = Math.round(ui.weight), restSec = Math.round(ui.interval || 0), prep = Math.max(0, Math.round(ui.prep || 0));
   if (!(rounds > 0 && work > 0)) return toast('本数と高強度の秒数を入力してください');
+  const target = Math.max(0, Math.round(ui.target || 0)); // 1本あたりの目標回数。0 なら回数は記録しない
+  const prev = target > 0 ? lastRounds(ex.id) : null;
   setLoudAudio(state.settings.sound && state.settings.loud); // 音の準備より先に伝える
   unlockAudio(); stopRest();
   Object.assign(hiit, {
     on: true, exId: ex.id, name: ex.name, date: ui.date, rounds, work, rest: restSec,
     phase: 'ready', dur: prep, end: Date.now() + prep * 1000, done: 0, paused: false, left: 0, lastSec: -1, startedAt: Date.now(),
+    // 1本ごとの回数。何も押さなければ「目標どおりできた」として記録する
+    target, reps: Array(rounds).fill(target), prev: prev ? prev.rounds : null, custom: false, pick: -1,
   });
   keepAwake();
   buildHiit();
@@ -435,7 +452,7 @@ function startHiit() {
   tickHiit(); // 準備 0 秒ならすぐ 1 本目に入る
 }
 
-function setPhase(phase, dur, from) { hiit.phase = phase; hiit.dur = dur; hiit.end = from + dur * 1000; hiit.lastSec = -1; }
+function setPhase(phase, dur, from) { hiit.phase = phase; hiit.dur = dur; hiit.end = from + dur * 1000; hiit.lastSec = -1; hiit.custom = false; }
 // 次の段階へ。from は「前の段階が終わった時刻」
 function advanceHiit(from) {
   if (hiit.phase === 'ready' || hiit.phase === 'rest') return setPhase('work', hiit.work, from);
@@ -490,7 +507,8 @@ function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.cla
 function buildHiit() {
   const el = document.getElementById('hiit');
   el.hidden = false;
-  el.className = `ph-${hiit.phase}` + (hiit.paused ? ' paused' : '');
+  el.className = `ph-${hiit.phase}` + (hiit.paused ? ' paused' : '') + (hiit.target > 0 ? ' has-reps' : '');
+  if (hiit.phase === 'done' && hiit.target > 0) return buildHiitResult(el);
   if (hiit.phase === 'done') {
     const full = hiit.done >= hiit.rounds;
     return setKids(el,
@@ -515,9 +533,12 @@ function buildHiit() {
     h('div', { class: 'hiit-main' },
       h('div', { class: 'hiit-label' }, label[0], h('small', {}, label[1])),
       h('div', { class: 'hiit-numwrap' }, h('i', { id: 'hiit-ring', class: 'hiit-ring' }), h('div', { id: 'hiit-num', class: 'hiit-num' }, '')),
-      h('div', { class: 'hiit-round' }, hiit.phase === 'ready' ? `全 ${hiit.rounds} 本` : `${round} / ${hiit.rounds} 本目`),
+      h('div', { class: 'hiit-round' }, hiit.phase === 'ready' ? `全 ${hiit.rounds} 本` : `${round} / ${hiit.rounds} 本目`,
+        hiit.target > 0 && hiit.phase !== 'rest' && h('small', {}, `目標 ${hiit.target}回`)),
       h('div', { class: 'hiit-track' }, h('i', { id: 'hiit-bar' })),
-      h('div', { class: 'hiit-next' }, h('span', {}, next), h('span', { id: 'hiit-left' }, ''))),
+      h('div', { class: 'hiit-next' }, h('span', {}, next), h('span', { id: 'hiit-left' }, '')),
+      // 休憩中に、いま終わった 1 本の回数を記録する（目標どおりなら何も押さなくてよい）
+      hiit.phase === 'rest' && hiit.target > 0 && roundEntry(hiit.done - 1)),
     h('div', { class: 'hiit-ctrl' },
       h('button', { type: 'button', class: 'btn', onclick: pauseHiit }, hiit.paused ? '再開' : '一時停止'),
       h('button', { type: 'button', class: 'btn', onclick: () => { if (hiit.paused) pauseHiit(); hiit.end = Date.now(); tickHiit(); } }, 'スキップ')));
@@ -528,6 +549,80 @@ function buildHiit() {
     document.getElementById('hiit-left').textContent = `残り ${fmtDur(hiitRemaining(sec))}`;
     document.getElementById('hiit-bar').style.width = `${(1 - hiit.left / (hiit.dur * 1000)) * 100}%`;
   }
+}
+
+/* ── HIIT: 1本ごとの回数 ── */
+
+// i 本目の回数を変える。画面全体は作り直さず、入力欄だけ差し替える（タイマーの表示を乱さないため）
+function setRound(i, v) {
+  hiit.reps[i] = Math.max(0, Math.min(999, Math.round(v)));
+  if (hiit.phase === 'done') return buildHiit(); // 結果画面は合計やグラフも変わるので作り直す
+  const old = document.getElementById('hiit-entry');
+  if (old) old.replaceWith(roundEntry(i));
+}
+
+// 回数の入力欄。「目標どおり」が最初から選ばれていて、足りなかったときだけ −1〜−3 を 1 回押す
+function roundEntry(i) {
+  const t = hiit.target, v = hiit.reps[i], prev = hiit.prev && hiit.prev[i];
+  const chip = (label, val) => h('button', {
+    type: 'button', class: 'chip' + (!hiit.custom && v === val ? ' on' : ''),
+    onclick: () => { hiit.custom = false; setRound(i, val); },
+  }, label);
+  return h('div', { id: 'hiit-entry', class: 'hiit-entry' },
+    h('div', { class: 'hiit-entry-head' },
+      h('span', {}, `${i + 1}本目の回数`),
+      prev != null && h('span', { class: 'hiit-entry-prev' }, `前回 ${prev}回`)),
+    h('div', { class: 'hiit-entry-val' },
+      hiit.custom && h('button', { type: 'button', class: 'round', 'aria-label': '1回減らす', onclick: () => setRound(i, v - 1) }, '−'),
+      h('b', {}, v), h('small', {}, '回'),
+      hiit.custom && h('button', { type: 'button', class: 'round', 'aria-label': '1回増やす', onclick: () => setRound(i, v + 1) }, '+')),
+    h('div', { class: 'hiit-entry-note' }, v >= t ? (v > t ? `目標 ${t}回 を超えました` : '目標達成（このままで OK）') : `目標 ${t}回 まで あと${t - v}回`),
+    h('div', { class: 'chips center hiit-entry-chips' },
+      chip('目標どおり', t), chip('−1', Math.max(0, t - 1)), chip('−2', Math.max(0, t - 2)), chip('−3', Math.max(0, t - 3)),
+      h('button', {
+        type: 'button', class: 'chip' + (hiit.custom ? ' on' : ''),
+        onclick: () => { hiit.custom = !hiit.custom; setRound(i, v); },
+      }, '数を直す')));
+}
+
+// 終わったあとの結果画面: 合計回数と前回との差、1本ごとの棒グラフ（今回と前回）
+function buildHiitResult(el) {
+  const full = hiit.done >= hiit.rounds;
+  const now = hiit.reps.slice(0, hiit.done), prev = hiit.prev;
+  const total = sumReps(now);
+  const diff = prev ? total - sumReps(prev) : null;
+  const n = Math.max(now.length, prev ? prev.length : 0);
+  const max = Math.max(1, hiit.target, ...now, ...(prev || []));
+  if (hiit.pick < 0 || hiit.pick >= now.length) hiit.pick = now.length - 1; // 最初は最後の 1 本（休憩がないので、ここで直す）
+  const pct = (v) => `${(v / max) * 100}%`;
+  setKids(el,
+    h('div', { class: 'hiit-main result' },
+      h('div', { class: 'hiit-result' },
+        h('div', { class: 'hiit-title' }, full ? 'おつかれさま！' : '途中で終了'),
+        h('div', { class: 'hiit-sum' }, `合計 ${total}`, h('small', {}, '回')),
+        h('div', { class: 'hiit-diff' + (diff > 0 ? ' up' : diff < 0 ? ' down' : '') },
+          diff == null ? 'はじめての回数の記録です' : diff === 0 ? '前回と同じ' : `前回より ${diff > 0 ? '+' : '−'}${Math.abs(diff)}回`),
+        h('div', { class: 'hiit-sub' }, `${hiit.done}本 × ${hiit.work}秒・目標 ${hiit.target}回・所要 ${fmtDur(hiit.elapsed)}`),
+        h('div', { class: 'hiit-bars' },
+          h('div', { class: 'hiit-bars-plot' },
+            h('i', { class: 'hiit-bars-target', style: `bottom:${pct(hiit.target)}` }, h('span', {}, `目標 ${hiit.target}`)),
+            Array.from({ length: n }, (_, i) => h('button', {
+              type: 'button', class: 'hiit-bar-col' + (i === hiit.pick ? ' on' : ''), disabled: i >= now.length,
+              'aria-label': `${i + 1}本目 今回${now[i] != null ? now[i] + '回' : 'なし'}${prev && prev[i] != null ? `・前回${prev[i]}回` : ''}`,
+              onclick: () => { hiit.pick = i; hiit.custom = false; buildHiit(); },
+            },
+              h('span', { class: 'hiit-bar-v' }, now[i] != null ? now[i] : ''),
+              h('span', { class: 'hiit-bar-pair' },
+                prev && h('i', { class: 'prev', style: `height:${pct(prev[i] || 0)}` }),
+                h('i', { class: 'now' + (now[i] < hiit.target ? ' short' : ''), style: `height:${pct(now[i] || 0)}` }))))),
+          h('div', { class: 'hiit-bars-x' }, Array.from({ length: n }, (_, i) => h('span', {}, i + 1))),
+          h('div', { class: 'hiit-bars-legend' },
+            h('span', {}, h('i', { class: 'now' }), '今回'), prev && h('span', {}, h('i', { class: 'prev' }), '前回'),
+            h('span', { class: 'muted' }, '棒をタップすると直せます'))),
+        now.length > 0 && roundEntry(hiit.pick))),
+    h('div', { class: 'hiit-ctrl col' },
+      h('button', { type: 'button', class: 'btn primary big', onclick: () => closeHiit(true) }, '記録して閉じる'),
+      h('button', { type: 'button', class: 'btn ghost wide', onclick: () => closeHiit(false) }, '記録しない')));
 }
 
 function pauseHiit() {
@@ -545,9 +640,11 @@ function closeHiit(record) {
   document.getElementById('hiit').hidden = true;
   if (record && hiit.done > 0 && exById(hiit.exId)) {
     const now = Date.now();
-    state.sets.push({ id: uid(), exId: hiit.exId, date: hiit.date, ts: now, weight: hiit.work, reps: hiit.done, u: now });
+    const s = { id: uid(), exId: hiit.exId, date: hiit.date, ts: now, weight: hiit.work, reps: hiit.done, u: now };
+    if (hiit.target > 0) { s.rounds = hiit.reps.slice(0, hiit.done); s.target = hiit.target; }
+    state.sets.push(s);
     save();
-    toast(`${hiit.done}本 × ${hiit.work}秒 を記録しました`);
+    toast(`${fmtSet(exById(hiit.exId), s)} を記録しました`);
   }
   render();
 }
@@ -727,6 +824,7 @@ const ui = {
   date: today(),      // 記録対象の日（通常は今日）
   interval: 10,       // HIIT のインターバル秒数（入力中）
   prep: 10,           // HIIT の開始前の準備秒数（入力中）
+  target: 0,          // HIIT の 1本あたりの目標回数（入力中）。0 なら回数は記録しない
   part: 'all',        // 記録タブの部位フィルタ
   exId: null,         // 入力中の種目
   weight: 0, reps: 0, // 入力中の値
@@ -769,6 +867,8 @@ function selectExercise(ex) {
   ui.reps = base ? base.reps : ex.defReps;
   if (ex.kind === 'hiit') { // HIIT は毎回メニューで決めた内容から始める
     ui.weight = ex.defWeight; ui.reps = ex.defReps; ui.interval = ex.rest; ui.prep = ex.prep;
+    const prev = lastRounds(ex.id);
+    ui.target = prev ? prev.target : 0; // 目標回数は前回と同じから始める（上げるかどうかは「今日の目安」で提案）
   }
 }
 
@@ -776,6 +876,7 @@ function selectExercise(ex) {
  * 前回の一番重いセットの重量で、すべてのセットが「目標の回数」以上できていたら、刻み 1 つぶん重くする。
  * 届かないセットがあれば同じ重量のまま。自重・秒数のメニューは、前回の最高から 1 回（5 秒）増やす。 */
 function suggestion(ex) {
+  if (ex.kind === 'hiit') return hiitSuggestion(ex);
   if (!['weight', 'body', 'time'].includes(ex.kind)) return null;
   const last = lastSession(ex.id, ui.date);
   if (!last) return null;
@@ -791,6 +892,16 @@ function suggestion(ex) {
   const best = Math.max(...last.sets.map((s) => s.reps));
   const inc = ex.kind === 'time' ? 5 : 1;
   return { weight: 0, reps: best + inc, up: true, why: `前回の最高 ${fmtSet(ex, { reps: best })} から 1 段階アップ` };
+}
+
+/* HIIT の今日の目安: 前回すべての本で目標回数に届いていたら、目標を 1 回増やす。届かない本があれば同じ回数のまま */
+function hiitSuggestion(ex) {
+  const prev = lastRounds(ex.id);
+  if (!prev || !(prev.target > 0)) return null;
+  const t = prev.target, n = prev.rounds.length;
+  return prev.rounds.every((r) => r >= t)
+    ? { target: t + 1, up: true, why: `前回 全${n}本で ${t}回できたので` }
+    : { target: t, up: false, why: `前回 ${t}回に届かない本があったので、同じ回数で` };
 }
 
 // values を渡すとその内容で記録する（「前回と同じ」ボタン用）。渡さなければ入力中の値
@@ -851,7 +962,7 @@ function inputPanel() {
   const all = setsOf(ex.id);
   const best = all.length ? Math.max(...all.map((s) => score(ex, s))) : null;
   const sug = suggestion(ex);
-  const applied = sug && ui.reps === sug.reps && (ex.kind !== 'weight' || ui.weight === sug.weight);
+  const applied = sug && (ex.kind === 'hiit' ? ui.target === sug.target : ui.reps === sug.reps && (ex.kind !== 'weight' || ui.weight === sug.weight));
   // 「前回と同じ」: 前回の同じ番目のセット。前回より多くやっているときは、今日の直前のセット
   const same = ['weight', 'body', 'time'].includes(ex.kind)
     && ((last && last.sets[todays.length] && { s: last.sets[todays.length], label: `前回の${todays.length + 1}セット目と同じ` })
@@ -892,10 +1003,13 @@ function inputPanel() {
     sug && todays.length === 0 && h('div', { class: 'suggest' + (sug.up ? ' up' : '') },
       h('div', { class: 'suggest-main' },
         h('span', { class: 'suggest-k' }, sug.up ? '今日の目安 ↑' : '今日の目安'),
-        h('b', {}, fmtSet(ex, sug)),
+        h('b', {}, ex.kind === 'hiit' ? `1本 ${sug.target}回` : fmtSet(ex, sug)),
         h('small', {}, sug.why)),
       applied ? h('span', { class: 'suggest-done' }, '入力済み')
-        : h('button', { type: 'button', class: 'btn ghost', onclick: () => { ui.weight = sug.weight || ui.weight; ui.reps = sug.reps; render(); } }, 'この内容にする')),
+        : h('button', {
+          type: 'button', class: 'btn ghost',
+          onclick: () => { if (ex.kind === 'hiit') ui.target = sug.target; else { ui.weight = sug.weight || ui.weight; ui.reps = sug.reps; } render(); },
+        }, 'この内容にする')),
 
     ex.kind === 'weight' && stepper('重量', 'kg', () => ui.weight, ex.step, 0, (v) => { ui.weight = v; }),
     ex.kind === 'hiit' && [
@@ -906,6 +1020,12 @@ function inputPanel() {
         stepper('インターバル', '秒', () => ui.interval, 5, 0, (v) => { ui.interval = v; }),
         stepper('開始前の準備', '秒', () => ui.prep, 5, 0, (v) => { ui.prep = v; })),
       h('p', { class: 'calc' }, `合計 ${fmtDur(ui.prep + hiitTotal(ui.reps, ui.weight, ui.interval))}（準備 ${ui.prep}秒＋高強度 ${fmtDur(ui.reps * ui.weight)}＋休憩 ${fmtDur(Math.max(0, ui.reps - 1) * ui.interval)}）`),
+      // 1本あたりの目標回数。タイマー中は「目標どおり」が最初から入るので、＋−を何度も押さなくてよい
+      h('div', { class: 'hiit-target' },
+        stepper('1本の目標回数', '回', () => ui.target, 1, 0, (v) => { ui.target = v; }, [8, 10, 12, 15, 20]),
+        h('p', { class: 'calc' }, ui.target > 0
+          ? `休憩中に ${ui.target}回 として記録。足りなかった本だけ −1〜−3 をタップ`
+          : '0 のときは回数を記録しません（本数と秒数だけ）')),
     ],
     ex.kind === 'cardio' && [
       stepper('距離', 'km', () => ui.weight, ex.step, 0, (v) => { ui.weight = v; }),
@@ -1011,7 +1131,9 @@ function editSetDialog(ex, s) {
       { label: 'キャンセル' },
       { label: '保存', kind: 'primary', run: () => {
         if (!(r > 0)) { toast('1以上の数を入力してください'); return false; }
-        s.weight = Math.max(0, w); s.reps = Math.round(r); s.u = Date.now(); save(); render();
+        s.weight = Math.max(0, w); s.reps = Math.round(r); s.u = Date.now();
+        if (s.rounds) s.rounds = s.rounds.slice(0, s.reps); // HIIT の本数を減らしたら、1本ごとの回数も合わせる
+        save(); render();
       } }]);
 }
 
@@ -1446,7 +1568,7 @@ function download(name, text, type) {
 }
 function exportCsv() {
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const rows = [['日付', 'メニュー', 'カテゴリ', '重量(kg)', '回数・本数', '時間(秒)', '距離(km)'].join(',')];
+  const rows = [['日付', 'メニュー', 'カテゴリ', '重量(kg)', '回数・本数', '時間(秒)', '距離(km)', 'HIIT 目標回数(1本)', 'HIIT 1本ごとの回数', 'HIIT 合計回数'].join(',')];
   for (const s of [...state.sets].sort((a, b) => a.date.localeCompare(b.date) || a.ts - b.ts)) {
     const ex = exById(s.exId); if (!ex) continue;
     const k = ex.kind;
@@ -1454,7 +1576,8 @@ function exportCsv() {
       k === 'weight' ? s.weight : '',
       k === 'time' || k === 'cardio' ? '' : s.reps,
       k === 'time' || k === 'cardio' ? s.reps : k === 'hiit' ? s.reps * s.weight : '',
-      k === 'cardio' ? s.weight : ''].join(','));
+      k === 'cardio' ? s.weight : '',
+      s.rounds ? s.target : '', s.rounds ? q(s.rounds.join('/')) : '', s.rounds ? sumReps(s.rounds) : ''].join(','));
   }
   download(`kintore-log-${today()}.csv`, '\uFEFF' + rows.join('\r\n'), 'text/csv'); // BOM 付き＝Excel で文字化けしない
 }
